@@ -10,6 +10,7 @@ import sys
 from typing import Any, Sequence
 
 from .pipeline import CurlingSheetOrchestrator, DEFAULT_SAMPLE_DIR, DEFAULT_SEED_FILE
+from .emergency_reschedule import EmergencyRescheduleError
 from .rink_policy_vault import PolicySpecError
 from .rink_wal_store import PolicyTargetMissingError, PolicyVersionConflictError
 from .skip_ctx_prep import SkipCtxValidationError
@@ -51,6 +52,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     eval_p = sub.add_parser("eval", help="Run offline ranking & diversity evaluation suite.")
     eval_p.add_argument("--input", default=str(DEFAULT_SAMPLE_DIR / "curling_eval_bench.json"))
     eval_p.add_argument("--k", type=int, help="Override cutoff k.")
+
+    emerg_p = sub.add_parser(
+        "emergency",
+        help="Emergency repair notice replay: reschedule old slate with idempotent adjustment ledger.",
+    )
+    emerg_p.add_argument("--input", help="Path to emergency scenario JSON (defaults to bundled narrative).")
+    emerg_p.add_argument("--demo", action="store_true", help="Run the bundled emergency repair narrative.")
 
     return parser
 
@@ -118,11 +126,19 @@ def dispatch_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, Any]
                 bench["k"] = args.k
             return 0, orch.evaluate_benchmark(bench)
 
+        if args.command == "emergency":
+            if args.input:
+                scenario = _read_json_file(args.input)
+            else:
+                scenario = _read_json_file(str(DEFAULT_SAMPLE_DIR / "emergency_repair_scenario.json"))
+            return 0, orch.run_emergency_scenario(scenario)
+
     except (
         SkipCtxValidationError,
         PolicySpecError,
         PolicyVersionConflictError,
         PolicyTargetMissingError,
+        EmergencyRescheduleError,
         ValueError,
         OSError,
     ) as exc:

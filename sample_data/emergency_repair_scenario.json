@@ -1,0 +1,108 @@
+{
+  "scenario_id": "emergency-repair-20261208-am",
+  "description": "2026-12-08 上午紧急修冰：S1 封道后从旧单重排，演示临开赛锁定、让位挪场、通知重试幂等、撤销后迟到旧记录不重新封道。",
+  "now_utc": "2026-12-08T09:00:00Z",
+  "policy": {
+    "lock_lead_seconds": 1800,
+    "time_horizon_seconds": 14400,
+    "move_fixed_cost": 10.0,
+    "time_cost_weight": 100.0,
+    "rank_cost_weight": 10.0
+  },
+  "sheet_order": ["S2", "S3", "S4", "S5", "S1"],
+  "sheets": [
+    {"sheet_id": "S1", "hall": "North Hall", "curl_bucket": "swing_fast", "sheet_length_ft": 150.0, "rank": 1},
+    {"sheet_id": "S2", "hall": "North Hall", "curl_bucket": "balanced_med", "sheet_length_ft": 148.0, "rank": 2},
+    {"sheet_id": "S3", "hall": "North Hall", "curl_bucket": "straight_fast", "sheet_length_ft": 147.0, "rank": 3},
+    {"sheet_id": "S4", "hall": "South Hall", "curl_bucket": "balanced_med", "sheet_length_ft": 146.0, "rank": 4},
+    {"sheet_id": "S5", "hall": "South Hall", "curl_bucket": "heavy_drag", "sheet_length_ft": 151.0, "rank": 5}
+  ],
+  "matches": [
+    {
+      "match_id": "M-20261208-1000-A",
+      "team_label": "北石一队 vs 港湾二队",
+      "tier": "club_league",
+      "priority": 5,
+      "sheet_id": "S1",
+      "start_utc": "2026-12-08T10:00:00Z",
+      "end_utc": "2026-12-08T12:00:00Z",
+      "alternatives": ["S2", "S3", "S4"]
+    },
+    {
+      "match_id": "M-20261208-1000-B",
+      "team_label": "冰湖学院队 vs 雪松队",
+      "tier": "recreational",
+      "priority": 2,
+      "sheet_id": "S2",
+      "start_utc": "2026-12-08T10:00:00Z",
+      "end_utc": "2026-12-08T12:00:00Z",
+      "alternatives": ["S5", "S4"]
+    },
+    {
+      "match_id": "M-20261208-0955-C",
+      "team_label": "省集训队 vs 青年联队",
+      "tier": "provincial",
+      "priority": 9,
+      "sheet_id": "S3",
+      "start_utc": "2026-12-08T09:55:00Z",
+      "end_utc": "2026-12-08T11:55:00Z",
+      "locked": true,
+      "alternatives": ["S4", "S5"]
+    },
+    {
+      "match_id": "M-20261208-1000-D",
+      "team_label": " Highland 队 vs 海湾队",
+      "tier": "club_league",
+      "priority": 3,
+      "sheet_id": "S4",
+      "start_utc": "2026-12-08T10:00:00Z",
+      "end_utc": "2026-12-08T12:00:00Z",
+      "alternatives": ["S5"]
+    }
+  ],
+  "notices": [
+    {
+      "notification_id": "NOTIF-REPAIR-20261208-001",
+      "revision": 1,
+      "repair_id": "R-EMR-S1-20261208-AM",
+      "sheet_id": "S1",
+      "action": "close",
+      "task": "emergency_blade_repair",
+      "start_utc": "2026-12-08T09:30:00Z",
+      "end_utc": "2026-12-08T12:30:00Z",
+      "received_utc": "2026-12-08T09:02:00Z"
+    },
+    {
+      "notification_id": "NOTIF-REPAIR-20261208-001",
+      "revision": 1,
+      "repair_id": "R-EMR-S1-20261208-AM",
+      "sheet_id": "S1",
+      "action": "close",
+      "task": "emergency_blade_repair",
+      "start_utc": "2026-12-08T09:30:00Z",
+      "end_utc": "2026-12-08T12:30:00Z",
+      "received_utc": "2026-12-08T09:03:00Z",
+      "note": "同一通知的重试投递，必须幂等，不得再次调场"
+    },
+    {
+      "notification_id": "NOTIF-REPAIR-20261208-002-REVOKE",
+      "revision": 2,
+      "repair_id": "R-EMR-S1-20261208-AM",
+      "sheet_id": "S1",
+      "action": "revoke",
+      "note": "修冰取消，S1 恢复可用"
+    },
+    {
+      "notification_id": "NOTIF-REPAIR-20261208-003-LATE-OLD",
+      "revision": 1,
+      "repair_id": "R-EMR-S1-20261208-AM",
+      "sheet_id": "S1",
+      "action": "close",
+      "task": "emergency_blade_repair",
+      "start_utc": "2026-12-08T09:30:00Z",
+      "end_utc": "2026-12-08T12:30:00Z",
+      "received_utc": "2026-12-08T09:20:00Z",
+      "note": "迟到的旧修冰记录（队列延迟），撤销后不得重新封道"
+    }
+  ]
+}

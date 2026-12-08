@@ -8,6 +8,7 @@ from typing import Any
 
 from .curl_div_mixer import CurlCandidateItem, CurlDiversityMixer, DiversityMixConfig
 from .curling_rank_ledger import CurlingRankLedger
+from .emergency_reschedule import EmergencyRescheduleService
 from .pebble_welford_norm import IceStatsSnapshot, PebbleWelfordNormalizer
 from .rink_eval_suite import RinkEvalSuite
 from .rink_policy_vault import RinkPolicyVault
@@ -72,6 +73,14 @@ class CurlingSheetOrchestrator:
         )
         self.eval_suite = RinkEvalSuite()
         self._sync_active_policy_and_baseline()
+        active_policy = self.vault.get_active_policy()
+        self.emergency = EmergencyRescheduleService(
+            store=self.store,
+            ledger=self.ledger,
+            config_hash=(active_policy.config_hash if active_policy is not None else "emergency-default"),
+        )
+        # Descriptive alias used by the HTTP/CLI emergency entry points.
+        self.emergency_rescheduler = self.emergency
 
     @staticmethod
     def _load_json(path: Path) -> dict[str, Any]:
@@ -323,6 +332,32 @@ class CurlingSheetOrchestrator:
         queries = data.get("queries", [])
         report = self.eval_suite.evaluate_dataset(queries, cutoff_k=cutoff_k)
         return report.to_dict()
+
+    # -- emergency repair rescheduling entry points ------------------------
+
+    def plan_emergency_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Statelessly compute the post-repair available schedule from an old slate."""
+        return self.emergency.plan_dict(payload)
+
+    def submit_emergency_notification(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Apply one repair notification idempotently and persist its adjustment."""
+        return self.emergency.submit_notification(payload).to_dict()
+
+    def run_emergency_scenario(self, scenario: dict[str, Any]) -> dict[str, Any]:
+        """Register an old slate and replay a scripted notification sequence."""
+        return self.emergency.run_scenario(scenario)
+
+    def emergency_adjustments(self, notification_id: str | None = None) -> dict[str, Any]:
+        """List adjustment batches/moves (the adjustment ledger view)."""
+        return self.emergency.list_adjustments(notification_id)
+
+    def emergency_state(self) -> dict[str, Any]:
+        """Return notices, closure state, counts and the latest formal schedule."""
+        return self.emergency.get_state()
+
+    def run_emergency_demo(self) -> dict[str, Any]:
+        scenario = self._load_json(DEFAULT_SAMPLE_DIR / "emergency_repair_scenario.json")
+        return self.run_emergency_scenario(scenario)
 
     @staticmethod
     def _compute_preference_bonus(ctx: SkipBookingContext, sheet: SheetCandidateSpec) -> float:

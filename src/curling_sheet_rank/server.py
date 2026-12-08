@@ -8,10 +8,14 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .curl_div_mixer import CurlCandidateItem, QuotaPolicyError
 from .curling_rank_ledger import LedgerError
+from .emergency_reschedule import (
+    ClosureConflictError,
+    EmergencyRescheduleError,
+)
 from .pebble_welford_norm import FeatureNormalizerError
 from .pipeline import CurlingSheetOrchestrator
 from .rink_eval_suite import EvalSuiteError
@@ -30,6 +34,14 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/rank/score", "summary": "Batch-invariant sheet scoring and OOD guard"},
     {"method": "POST", "path": "/api/v1/mix/allocate", "summary": "Hamilton quota & sliding-window curl mixing"},
     {"method": "POST", "path": "/api/v1/rerank", "summary": "End-to-end ranking + UTC scrape window rerank"},
+    {"method": "POST", "path": "/api/v1/emergency/reschedule", "summary": "Plan post-repair available schedule from old slate + notices"},
+    {"method": "POST", "path": "/api/v1/emergency/notice", "summary": "Apply emergency repair notification idempotently and record adjustment"},
+    {"method": "POST", "path": "/api/v1/emergency/baseline", "summary": "Register the existing old schedule as emergency baseline"},
+    {"method": "POST", "path": "/api/v1/emergency/scenario", "summary": "Replay a scripted emergency notification scenario"},
+    {"method": "GET", "path": "/api/v1/emergency/schedule", "summary": "Latest formal post-repair schedule"},
+    {"method": "GET", "path": "/api/v1/emergency/adjustments", "summary": "Query adjustment batches/moves, optionally by notification_id"},
+    {"method": "GET", "path": "/api/v1/emergency/state", "summary": "Repair notices, closure state and store counts"},
+    {"method": "GET", "path": "/api/v1/emergency/notices", "summary": "List received repair notifications and their status"},
     {"method": "GET", "path": "/api/v1/policy", "summary": "Fetch active policy version and history count"},
     {"method": "POST", "path": "/api/v1/policy/publish", "summary": "Publish new policy with optimistic lock"},
     {"method": "POST", "path": "/api/v1/policy/rollback", "summary": "Rollback policy to prior version"},
@@ -37,6 +49,26 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/ledger/export", "summary": "Atomically fsync & export ledger JSON"},
     {"method": "POST", "path": "/api/v1/eval/metrics", "summary": "Run offline NDCG/MRR/Recall/ILD evaluation"},
 ]
+
+
+def _is_emergency_payload(body: dict[str, Any]) -> bool:
+    """Detect the emergency-repair reschedule dialect on the legacy rerank entry."""
+    if body.get("mode") == "emergency" or body.get("emergency"):
+        return True
+    has_old_schedule = isinstance(body.get("matches"), list) and bool(body.get("matches"))
+    has_notice = bool(body.get("notification")) or bool(body.get("notices")) or bool(
+        body.get("repair_notices")
+    ) or bool(body.get("notification_id"))
+    return has_old_schedule and has_notice
+
+
+def _looks_like_notification(body: dict[str, Any]) -> bool:
+    if isinstance(body.get("notification"), dict):
+        return True
+    # A bare notice carries its idempotency key and a sheet/window action.
+    return bool(body.get("notification_id") or body.get("notice_id") or body.get("event_id")) and bool(
+        body.get("sheet_id") or body.get("sheet")
+    )
 
 
 class CurlingRankHttpServer(ThreadingHTTPServer):
@@ -108,6 +140,24 @@ class RinkHttpHandler(BaseHTTPRequestHandler):
                     "entries": entries,
                 },
             )
+            return
+
+        if path in ("/api/v1/emergency/schedule", "/api/v1/repair/schedule"):
+            self._send_json(HTTPStatus.OK, {"latest_schedule": orch.emergency.get_latest_schedule()})
+            return
+
+        if path in ("/api/v1/emergency/adjustments", "/api/v1/repair/adjustments"):
+            query = parse_qs(parsed.query)
+            notification_id = (query.get("notification_id") or query.get("notice_id") or [None])[0]
+            self._send_json(HTTPStatus.OK, orch.emergency_adjustments(notification_id))
+            return
+
+        if path in ("/api/v1/emergency/state", "/api/v1/repair/state"):
+            self._send_json(HTTPStatus.OK, orch.emergency_state())
+            return
+
+        if path in ("/api/v1/emergency/notices", "/api/v1/repair/notices"):
+            self._send_json(HTTPStatus.OK, {"notices": orch.emergency.list_notices()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown GET path: {path}"})
@@ -193,6 +243,13 @@ class RinkHttpHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/rerank":
+                if _is_emergency_payload(body):
+                    if _looks_like_notification(body):
+                        self._send_json(HTTPStatus.OK, orch.submit_emergency_notification(body))
+                    else:
+                        self._send_json(HTTPStatus.OK, orch.plan_emergency_schedule(body))
+                    return
+
                 if "candidates" in body and "session_start_utc" in body and "session_end_utc" in body:
                     candidates = [
                         RerankCandidate(
@@ -223,6 +280,25 @@ class RinkHttpHandler(BaseHTTPRequestHandler):
                     raise SkipCtxValidationError("MISSING_RERANK_INPUT", "Body requires 'request' and 'sheets'")
                 res = orch.rank_sheets(req, sheets)
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path in ("/api/v1/emergency/reschedule", "/api/v1/emergency/rerank", "/api/v1/repair/reschedule"):
+                self._send_json(HTTPStatus.OK, orch.plan_emergency_schedule(body))
+                return
+
+            if path in ("/api/v1/emergency/notice", "/api/v1/emergency/repair-notice", "/api/v1/repair/notice"):
+                receipt = orch.submit_emergency_notification(body)
+                self._send_json(HTTPStatus.OK, receipt)
+                return
+
+            if path == "/api/v1/emergency/baseline":
+                receipt = orch.emergency.register_baseline(body)
+                self._send_json(HTTPStatus.OK, receipt)
+                return
+
+            if path == "/api/v1/emergency/scenario":
+                report = orch.run_emergency_scenario(body)
+                self._send_json(HTTPStatus.OK, report)
                 return
 
             if path == "/api/v1/policy/publish":
@@ -268,12 +344,18 @@ class RinkHttpHandler(BaseHTTPRequestHandler):
                 HTTPStatus.CONFLICT,
                 {"error": str(exc), "code": "STALE_POLICY_VERSION", "actual_version": exc.actual_version},
             )
+        except ClosureConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": str(exc), "code": exc.code, "conflicts": exc.conflicts, "closure_epoch": exc.epoch},
+            )
         except (
             SkipCtxValidationError,
             FeatureNormalizerError,
             SheetRankerError,
             QuotaPolicyError,
             MaintenanceRerankError,
+            EmergencyRescheduleError,
             PolicySpecError,
             PolicyTargetMissingError,
             LedgerError,

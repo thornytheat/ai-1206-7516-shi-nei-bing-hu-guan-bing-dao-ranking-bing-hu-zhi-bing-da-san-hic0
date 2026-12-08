@@ -13,6 +13,7 @@
 | `sheet_safety_ranker` | 平移 Softmax 评分、温度校准、OOD 拒判与批不变推理 | `POST /api/v1/rank/score` | `src/curling_sheet_rank/sheet_safety_ranker/service.py` | `tests/test_sheet_safety_ranker.py` |
 | `curl_div_mixer` | Hamilton 最大余额滑度配额与滑动窗口交错打散 | `POST /api/v1/mix/allocate` | `src/curling_sheet_rank/curl_div_mixer/service.py` | `tests/test_curl_div_mixer.py` |
 | `scrape_maint_rerank` | UTC 半开修冰窗剔除、窗重叠检出与新点冰保鲜重排 | `POST /api/v1/rerank` / `CLI rerank` | `src/curling_sheet_rank/scrape_maint_rerank/service.py` | `tests/test_scrape_maint_rerank.py` |
+| `emergency_reschedule` | 紧急修冰通知驱动的旧单重排：开赛时间锁定 + 备选冰道排序的挪场链、通知幂等与修订墓碑、并发硬校验、调整台账 | `POST /api/v1/emergency/notice` / `POST /api/v1/emergency/reschedule` / `CLI emergency` | `src/curling_sheet_rank/emergency_reschedule/{contracts,planner,store,service}.py` | `tests/test_emergency_reschedule.py` |
 | `rink_policy_vault` | WAL `BEGIN IMMEDIATE` 乐观锁发版/回滚与缓存失效广播 | `POST /api/v1/policy/publish` / `CLI policy` | `src/curling_sheet_rank/rink_policy_vault/service.py` | `tests/test_rink_policy_vault.py` |
 | `curling_rank_ledger` | SHA-256 哈希链排单台账、完整性核验与原子导出 | `GET /api/v1/ledger/entries` / `POST /api/v1/ledger/export` | `src/curling_sheet_rank/curling_rank_ledger/service.py` | `tests/test_curling_rank_ledger.py` |
 | `rink_eval_suite` | 离线 `NDCG@k`、`MRR`、`Recall@k`、`ILD` 与安全空集统计 | `POST /api/v1/eval/metrics` / `CLI eval` | `src/curling_sheet_rank/rink_eval_suite/service.py` | `tests/test_rink_eval_suite.py` |
@@ -28,6 +29,8 @@
 | 传感器故障或结霜极值高分误放行 | 未校准分数对分布外冰道给出虚高概率 | 温度缩放校准结合 Helmholtz 自由能与 Z-范数双门限拦截 | `src/curling_sheet_rank/sheet_safety_ranker/service.py` | `tests/test_sheet_safety_ranker.py` |
 | 补齐批推理与单条推理结果漂移 | `valid=False` 填充槽位噪声污染统计量或 Softmax 分母 | 推理锁定基线统计并在评分前剥离无效槽位，保证批不变性 | `src/curling_sheet_rank/sheet_safety_ranker/service.py` | `tests/test_sheet_safety_ranker.py` |
 | 策略更新或回滚后旧缓存未清理 | 评分、修冰重排或台账摘要仍返回旧策略结果 | 发版/回滚刷新 `config_hash` 并同步清空三处下游模块缓存 | `src/curling_sheet_rank/rink_policy_vault/service.py` | `tests/test_rink_policy_vault.py` |
+| 紧急修冰并发生效把赛程排回封闭道 | 排单与修冰通知并发提交，旧快照规划可能写入重叠时段 | 服务级 `RLock` 串行化“状态折叠→规划→硬校验→落账”，SQLite `BEGIN IMMEDIATE` 与 `notification_id` 主键跨进程兜底；落库前用当前生效封闭窗与同道时段做硬校验，冲突即 `CLOSURE_CONFLICT` 拒绝持久化 | `src/curling_sheet_rank/emergency_reschedule/service.py`、`planner.py` | `tests/test_emergency_reschedule.py` |
+| 同一通知重试重复调场 / 撤销后迟到旧记录重新封道 | 重试风暴产生多批调整；撤销先到、低版本旧封道记录后到 | `notification_id` 幂等，重试回传原 `ADJ-<id>` 回执且不新增批次/台账；封道 lineage 维护单调 `revision` 与 `revoked` 墓碑，旧版本 close 判 `ignored_stale` | `src/curling_sheet_rank/emergency_reschedule/{service,store,planner}.py` | `tests/test_emergency_reschedule.py` |
 
 ## 4. 核心一致性与工程不变式
 - **模块无环与单向依赖**：8 个业务子包仅通过公开契约与 `service` 门面被编排层或策略库调用，子包之间不存在双向依赖或内部私有文件穿透。
